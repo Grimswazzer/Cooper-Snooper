@@ -1,0 +1,228 @@
+// ================= ORIGINAL INCLUDES =================
+#include "LoRaWan_APP.h"
+#include "Arduino.h"
+#include "HT_SSD1306Wire.h"
+#include "HT_TinyGPS++.h"
+
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+
+// ================= CONFIG =================
+#define RF_FREQUENCY        868000000
+
+#define LORA_BANDWIDTH      0
+#define LORA_SPREADING_FACTOR 9
+#define LORA_CODINGRATE     1
+#define LORA_PREAMBLE_LENGTH 8
+#define LORA_SYMBOL_TIMEOUT 0
+#define LORA_FIX_LENGTH_PAYLOAD_ON false
+#define LORA_IQ_INVERSION_ON false
+
+#define GPS_RX_PIN 48
+#define GPS_TX_PIN 47
+#define GPS_BAUD   9600
+#define VGNSS_CTRL 3
+
+#define VBAT_PIN   1
+#define ADC_CTRL   37
+
+TinyGPSPlus gps;
+
+// ================= OLED ==================
+SSD1306Wire screen(0x3C, 500000, SDA_OLED, SCL_OLED, GEOMETRY_128_64, RST_OLED);
+
+// ======== VEXT POWER FOR OLED =========
+void VextON() {
+  pinMode(Vext, OUTPUT);
+  digitalWrite(Vext, LOW);
+}
+void VextOFF() {
+  pinMode(Vext, OUTPUT);
+  digitalWrite(Vext, HIGH);
+}
+
+// ================= PACKET STRUCT ==========
+struct PacketDog {
+  uint8_t type;
+  int32_t lat_e7;
+  int32_t lon_e7;
+  uint8_t speed_mph;
+  uint8_t batt_percent;
+};
+
+PacketDog pkt;
+
+// ================= RX ====================
+bool lora_idle = true;
+static RadioEvents_t RadioEvents;
+
+// ================= BATTERY READ ===========
+float readBatteryVoltage() {
+  digitalWrite(ADC_CTRL, HIGH);
+  delay(2);
+  uint16_t raw = analogRead(VBAT_PIN);
+  digitalWrite(ADC_CTRL, LOW);
+  return raw * (3.3 / 4095.0) * 5.215384;
+}
+uint8_t batteryPercent(float v) {
+  if(v < 3.0) return 0;
+  if(v > 4.2) return 100;
+  return (uint8_t)((v - 3.0) * (100.0 / 1.2));
+}
+
+// ================= BLE ====================
+BLEServer* bleServer = nullptr;
+BLECharacteristic* bleChar = nullptr;
+bool deviceConnected = false;
+
+class ServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer* pServer) { deviceConnected = true; }
+  void onDisconnect(BLEServer* pServer) { deviceConnected = false; }
+};
+
+// ================= CALLBACKS ===============
+void OnRxDone(uint8_t* payload, uint16_t size, int16_t rssi, int8_t snr) {
+
+    if(size < sizeof(PacketDog)) {
+        Radio.Rx(0);
+        return;
+    }
+
+    memcpy(&pkt, payload, sizeof(PacketDog));
+
+    double dogLat = pkt.lat_e7 / 1e7;
+    double dogLon = pkt.lon_e7 / 1e7;
+
+    float myV = readBatteryVoltage();
+    uint8_t myBatt = batteryPercent(myV);
+
+    if(gps.location.isValid()) {
+        double myLat = gps.location.lat();
+        double myLon = gps.location.lng();
+
+        double distance_m = TinyGPSPlus::distanceBetween(myLat, myLon, dogLat, dogLon);
+        double bearing_deg = TinyGPSPlus::courseTo(myLat, myLon, dogLat, dogLon);
+        const char* cardinal = TinyGPSPlus::cardinal(bearing_deg);
+
+        String distStr = (distance_m < 1000)
+            ? String((int)distance_m) + " m"
+            : String(distance_m / 1000.0, 2) + " km";
+
+        uint8_t dogBatt = pkt.batt_percent;
+        uint8_t dogSF = 9;
+
+        int sig = rssi;
+        int sigPercent = map(sig, -120, -20, 0, 100);
+        if(sigPercent < 0) sigPercent = 0;
+        if(sigPercent > 100) sigPercent = 100;
+
+        // ======== OLED (unchanged) ========
+        screen.clear();
+        screen.setFont(ArialMT_Plain_10);
+        screen.drawString(0, 0, "My: " + String(myBatt) + "%");
+        screen.drawString(75, 0, "Dog: " + String(dogBatt) + "%");
+
+        screen.setFont(ArialMT_Plain_24);
+        screen.drawString(0, 12, String((int)bearing_deg) + " " + cardinal);
+
+        screen.setFont(ArialMT_Plain_16);
+        screen.drawString(0, 35, "D: " + distStr);
+        screen.drawString(64, 35, "S: " + String((int)pkt.speed_mph) + " mph");
+
+        screen.setFont(ArialMT_Plain_10);
+        screen.drawString(0, 52, "Sig: " + String(sigPercent) + "%");
+        screen.drawString(90, 52, "SF: " + String(dogSF));
+        screen.display();
+
+        // =========== BLE UPDATE (new content) ============
+        if(deviceConnected) {
+            String out =
+                "B:" + String((int)bearing_deg) +
+                ",S:" + String((int)pkt.speed_mph) +
+                ",D:" + String((int)distance_m) +
+                ",Sig:" + String(sigPercent) +
+                ",My:" + String(myBatt) +
+                ",Dog:" + String(dogBatt);
+
+            bleChar->setValue(out.c_str());
+            bleChar->notify();
+        }
+    }
+
+    lora_idle = true;
+    Radio.Rx(0);
+}
+
+void OnRxTimeout(void) {
+    lora_idle = true;
+    Radio.Rx(0);
+}
+
+// ================= SETUP ==================
+void setup() {
+    Serial.begin(115200);
+    Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
+
+    pinMode(ADC_CTRL, OUTPUT);
+    digitalWrite(ADC_CTRL, LOW);
+    analogReadResolution(12);
+
+    pinMode(VGNSS_CTRL, OUTPUT);
+    digitalWrite(VGNSS_CTRL, HIGH);
+    Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+
+    VextON();
+    delay(100);
+    screen.init();
+    screen.displayOn();
+    screen.setContrast(255);
+    screen.setBrightness(255);
+
+    screen.clear();
+    screen.setFont(ArialMT_Plain_16);
+    screen.drawString(0, 0, "Handheld Ready");
+    screen.display();
+
+    BLEDevice::init("DogTracker");
+    bleServer = BLEDevice::createServer();
+    bleServer->setCallbacks(new ServerCallbacks());
+
+    BLEService *service = bleServer->createService("1234");
+    bleChar = service->createCharacteristic("5678", BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+    bleChar->addDescriptor(new BLE2902());
+    service->start();
+    bleServer->getAdvertising()->start();
+
+    RadioEvents.RxDone = OnRxDone;
+    RadioEvents.RxTimeout = OnRxTimeout;
+    Radio.Init(&RadioEvents);
+    Radio.SetChannel(RF_FREQUENCY);
+
+    Radio.SetRxConfig(
+        MODEM_LORA,
+        LORA_BANDWIDTH,
+        LORA_SPREADING_FACTOR,
+        LORA_CODINGRATE,
+        0,
+        LORA_PREAMBLE_LENGTH,
+        LORA_SYMBOL_TIMEOUT,
+        LORA_FIX_LENGTH_PAYLOAD_ON,
+        0,
+        true,
+        0,
+        0,
+        LORA_IQ_INVERSION_ON,
+        true
+    );
+
+    lora_idle = true;
+    Radio.Rx(0);
+}
+
+// ================= LOOP ===================
+void loop() {
+    while(Serial1.available()) gps.encode(Serial1.read());
+    Radio.IrqProcess();
+}

@@ -1,0 +1,89 @@
+@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Tactical Dashboard Palette */
+  --font-display: 'Chakra Petch', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  /* Deep Navy Background */
+  --background: 240 100% 10%;
+  --foreground: 120 100% 50%; /* Neon Green */
+  
+  /* UI Card Backgrounds - slightly lighter navy */
+  --card: 240 50% 15%;
+  --card-foreground: 120 100% 50%;
+  
+  --popover: 240 50% 15%;
+  --popover-foreground: 120 100% 50%;
+  
+  /* Primary Action Color - Neon Green */
+  --primary: 120 100% 50%;
+  --primary-foreground: 240 100% 10%;
+  
+  /* Secondary - Muted Blue/Grey for less critical info */
+  --secondary: 215 25% 27%;
+  --secondary-foreground: 210 40% 98%;
+  
+  /* Muted elements */
+  --muted: 240 30% 20%;
+  --muted-foreground: 120 60% 40%; /* Dimmer green */
+  
+  /* Accents */
+  --accent: 120 100% 50%;
+  --accent-foreground: 240 100% 10%;
+  
+  --destructive: 0 100% 50%;
+  --destructive-foreground: 210 40% 98%;
+
+  --border: 120 100% 50%; /* Green borders for tactical look */
+  --input: 240 30% 20%;
+  --ring: 120 100% 50%;
+  
+  --radius: 0.5rem;
+}
+
+@layer base {
+  body {
+    @apply bg-background text-foreground antialiased overflow-hidden;
+    font-family: var(--font-display);
+    /* Prevent pull-to-refresh on mobile */
+    overscroll-behavior-y: none;
+  }
+  
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-bold tracking-wider uppercase;
+  }
+}
+
+/* Tactical CRT/HUD Effects */
+.hud-border {
+  @apply border border-primary/30 shadow-[0_0_10px_rgba(0,255,0,0.1)];
+  box-shadow: 0 0 10px rgba(0, 255, 0, 0.1), inset 0 0 20px rgba(0, 255, 0, 0.05);
+}
+
+.hud-text-glow {
+  text-shadow: 0 0 5px rgba(0, 255, 0, 0.5);
+}
+
+.scan-line {
+  background: linear-gradient(
+    to bottom,
+    rgba(255,255,255,0),
+    rgba(255,255,255,0) 50%,
+    rgba(0,0,0,0.1) 50%,
+    rgba(0,0,0,0.1)
+  );
+  background-size: 100% 4px;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 50;
+  opacity: 0.15;
+}
